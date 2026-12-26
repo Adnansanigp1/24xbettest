@@ -1,0 +1,84 @@
+name: Build 24XBET APK (Direct ZIP)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Extract project ZIP automatically
+        run: |
+          ZIP_FILE=$(ls -1t *.zip 2>/dev/null | head -n 1)
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Extracting $ZIP_FILE..."
+            rm -rf _extracted
+            mkdir -p _extracted
+            unzip -q -o "$ZIP_FILE" -d _extracted
+            PKG_PATH=$(find _extracted -maxdepth 3 -name "package.json" | head -n 1)
+            if [ -z "$PKG_PATH" ]; then
+              echo "package.json not found inside $ZIP_FILE"
+              exit 1
+            fi
+            PROJ_DIR=$(dirname "$PKG_PATH")
+          else
+            PROJ_DIR="."
+          fi
+          echo "PROJ_DIR=$PROJ_DIR" >> "$GITHUB_ENV"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        working-directory: ${{ env.PROJ_DIR }}
+        run: npm ci || npm install
+
+      - name: Build web app
+        working-directory: ${{ env.PROJ_DIR }}
+        run: npm run build
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Sync Android project
+        working-directory: ${{ env.PROJ_DIR }}
+        run: npx cap sync android
+
+      - name: Build debug APK
+        working-directory: ${{ env.PROJ_DIR }}/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Publish direct APK to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp "${{ env.PROJ_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk" 24xbet-debug.apk
+          gh release create "apk-v${GITHUB_RUN_NUMBER}" 24xbet-debug.apk \
+            --title "24XBET APK #${GITHUB_RUN_NUMBER}" \
+            --notes "Direct Android Debug APK"
+
+      - name: Upload APK artifact (backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: 24xbet-debug-apk
+          path: 24xbet-debug.apk
+          if-no-files-found: error
